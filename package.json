@@ -1,0 +1,36 @@
+{
+  "name": "webhook-hub",
+  "version": "1.0.0",
+  "description": "Serviço de mensageria para notificação automática entre sistemas via Webhooks, com entrega resiliente (retry + exponential backoff), estado das tentativas em Redis e persistência em PostgreSQL.",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "start:api": "node src/api/server.js",
+    "start:worker": "node src/worker/deliveryWorker.js",
+    "migrate": "node src/db/migrate.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test",
+    "receiver": "node examples/receiver.js"
+  },
+  "keywords": [
+    "webhook",
+    "messaging",
+    "retry",
+    "exponential-backoff",
+    "redis",
+    "postgresql",
+    "resilience"
+  ],
+  "author": "Vinicius",
+  "license": "MIT",
+  "dependencies": {
+    "axios": "^1.7.7",
+    "express": "^4.21.0",
+    "ioredis": "^5.4.1",
+    "pg": "^8.13.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
