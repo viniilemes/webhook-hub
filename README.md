@@ -1,12 +1,9 @@
 # Webhook Hub — Comunicação Resiliente entre Sistemas
 
-Serviço de mensageria para **notificação automática entre sistemas via Webhooks**.
-Sistemas se cadastram para receber eventos; o hub garante a entrega mesmo diante
-de falhas temporárias do cliente, aplicando **retry com Exponential Backoff** e
-persistindo o estado das tentativas.
+Projeto de portfólio voltado ao backend e à comunicação assíncrona entre sistemas. A API recebe eventos e registra as entregas no PostgreSQL; o Redis agenda as tentativas, e um worker envia webhooks assinados, com novas tentativas após falhas temporárias.
 
-> **Função:** Desenvolvedor Back-End
 > **Stack:** Node.js · Express · Axios · Redis · PostgreSQL
+> **Contexto:** projeto demonstrativo de integração e resiliência; uso local para estudo.
 
 ---
 
@@ -14,13 +11,13 @@ persistindo o estado das tentativas.
 
 - **Cadastro de URLs de clientes** para recebimento de eventos (com filtro por tipo de evento).
 - **Política de Retry com Exponential Backoff** (com _jitter_ e teto máximo).
-- **Persistência do estado das tentativas com Redis** — fila de agendamento (delay queue) baseada em `ZSET`.
-- **Garantia de entrega** mesmo com falhas temporárias do cliente, via:
+- **Agendamento das tentativas com Redis** — fila de agendamento (delay queue) baseada em `ZSET`.
+- **Mecanismos de recuperação e novas tentativas** diante de falhas temporárias, com:
   - fonte de verdade durável no **PostgreSQL**;
   - **reconciliação** periódica que reenfileira entregas presas (rede de segurança contra jobs perdidos);
   - _dead-letter_ após esgotar as tentativas.
 - **Assinatura HMAC-SHA256** de cada webhook (header `X-Webhook-Signature`).
-- **Idempotência**: cada entrega tem um `X-Webhook-Id` estável para o cliente deduplicar.
+- **Identificador estável** (`X-Webhook-Id`) por entrega, para permitir deduplicação no consumidor.
 
 ---
 
@@ -58,13 +55,14 @@ Sistema A  ───────────────────────
 **Por que é resiliente?** O evento só é confirmado (`202 Accepted`) depois de
 gravado no PostgreSQL. O Redis é usado como fila rápida de agendamento, mas se
 um job se perder (falha de infra, worker morto no meio da entrega), o loop de
-**reconciliação** encontra a entrega ainda `pending`/`delivering` no Postgres e
-a reenfileira. Como o `member` do ZSET é o próprio `deliveryId`, reenfileirar é
-idempotente (só atualiza o score, não duplica).
+**reconciliação** busca entregas `pending`/`delivering` no PostgreSQL, com tentativas restantes, e pode reenfileirá-las. Como o `member` do ZSET é o próprio `deliveryId`, reenfileirar é
+idempotente na fila (só atualiza o score, não duplica a entrada). Isso não garante uma única entrega HTTP: o consumidor deve tratar possíveis duplicatas.
 
 ---
 
 ## 🚀 Como rodar
+
+Pré-requisitos: **Node.js 18+**, npm e Docker Compose. Execute na raiz do repositório. Não publique a API de demonstração na internet; use somente dados e credenciais de teste.
 
 ### 1. Suba a infraestrutura (Redis + PostgreSQL)
 
@@ -75,9 +73,11 @@ docker compose up -d
 ### 2. Instale as dependências e configure o ambiente
 
 ```bash
-npm install
-cp .env.example .env   # ajuste se necessário
+npm ci
+cp .env.example .env   # ajuste a configuração local se necessário
 ```
+
+No PowerShell, a cópia equivalente é `Copy-Item .env.example .env`. Mantenha o `.env` fora do Git.
 
 ### 3. Aplique o schema do banco
 
@@ -91,43 +91,54 @@ npm run migrate
 npm start
 ```
 
-> Em produção, escale separadamente: `npm run start:api` e `npm run start:worker`.
+> Também existem comandos para executar a API e o worker separadamente (`npm run start:api` e `npm run start:worker`). O cenário com vários workers exige validação adicional.
 
 ---
 
-## 🧪 Demonstração ponta a ponta
+## 🧪 Demonstração local ponta a ponta
 
-Em três terminais:
+Com a infraestrutura e o schema preparados, siga este roteiro em três terminais (Bash, por exemplo Git Bash ou WSL no Windows).
+
+**1. Inicie o hub no terminal 1.**
 
 ```bash
-# Terminal 1 — o hub
 npm start
-
-# Terminal 2 — um receiver que FALHA nas 2 primeiras tentativas
-FAIL_TIMES=2 PORT=4000 SECRET=<preencher-depois> npm run receiver
 ```
 
+**2. No terminal 3, cadastre a URL do receiver.**
+
 ```bash
-# Terminal 3 — cadastra a URL do cliente e publica um evento
-# 1) Cadastra a subscription (copie o "secret" e o "id" retornados)
 curl -s -X POST http://localhost:3000/subscriptions \
   -H 'Content-Type: application/json' \
   -d '{"url":"http://localhost:4000","eventTypes":["order.created"]}'
+```
 
-# 2) Reinicie o receiver do Terminal 2 usando o SECRET retornado acima.
+Guarde de forma privada o segredo gerado para esta demonstração. Não o inclua no README, logs compartilhados ou commits.
 
-# 3) Publica um evento (o hub cria a delivery e tenta entregar)
+**3. No terminal 2, inicie o receiver com esse segredo.**
+
+```bash
+read -rs SECRET
+FAIL_TIMES=2 PORT=4000 SECRET="$SECRET" npm run receiver
+```
+
+O comando `read -rs SECRET` solicita o segredo sem exibi-lo.
+
+**4. Publique o evento no terminal 3.**
+
+```bash
 curl -s -X POST http://localhost:3000/events \
   -H 'Content-Type: application/json' \
   -d '{"eventType":"order.created","payload":{"orderId":123,"total":99.9}}'
-
-# 4) Acompanhe a entrega e as tentativas (retry com backoff em ação)
-curl -s http://localhost:3000/deliveries/<deliveryId>
 ```
 
-O receiver retorna `500` nas duas primeiras tentativas; o hub aplica o backoff
-exponencial e, na terceira, o receiver responde `200` — a entrega fica
-`delivered`. Todo o histórico aparece em `delivery_attempts`.
+O retorno `202 Accepted` contém `deliveryIds`. Consulte uma entrega substituindo o texto abaixo pelo identificador retornado.
+
+```bash
+curl -s 'http://localhost:3000/deliveries/ID_DA_DELIVERY'
+```
+
+Resultado esperado: o receiver responde `500` nas duas primeiras tentativas e `200` na terceira. O estado final passa a ser `delivered`, com o histórico disponível em `delivery_attempts`. Esse roteiro está documentado, mas não foi executado na revisão de 29/12/2026 com Redis e PostgreSQL reais.
 
 ---
 
@@ -182,7 +193,7 @@ Configurável via `.env`:
 | `WORKER_CONCURRENCY`    | `5`       | Entregas processadas em paralelo            |
 
 Com os defaults, os atrasos entre tentativas são aproximadamente
-**1s → 2s → 4s → 8s → 16s → 32s** (± jitter).
+**1s → 2s → 4s → 8s → 16s** (± jitter).
 
 ---
 
@@ -204,6 +215,14 @@ Testes de unidade da lógica pura (backoff e assinatura HMAC), sem depender de i
 ```bash
 npm test
 ```
+
+Na revisão de 29/12/2026, os **10 testes unitários** de `test/backoff.test.js` e `test/signature.test.js` passaram no Node.js 24, sobre o commit `67ba574`. Isso não valida a integração com bancos reais, uma implantação ou a concorrência de vários workers.
+
+---
+
+## Status e próximos passos
+
+O projeto é adequado para estudo e demonstração local. Antes de considerar uso produtivo, é necessário revisar e implementar controles de acesso à API, proteção dos segredos, validação dos destinos dos webhooks, testes de integração com PostgreSQL e Redis, tratamento de concorrência e observabilidade. A recuperação e as novas tentativas reduzem o risco de perdas, mas não oferecem garantia de entrega exatamente uma vez.
 
 ---
 
@@ -236,6 +255,10 @@ test/                       # testes de unidade
 
 ---
 
+## Créditos
+
+Repositório de Vinícius Lemes. O [commit inicial](https://github.com/viniilemes/webhook-hub/commit/67ba57417cdd62e8e13a842c4f214aa45cfa41d9) registra coautoria de Claude; o histórico original está preservado.
+
 ## 📝 Licença
 
-MIT
+MIT (conforme README original e `package.json`).
